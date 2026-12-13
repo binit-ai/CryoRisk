@@ -1,0 +1,88 @@
+project_name: "CryoRisk"
+data_dir: "data"
+outputs_dir: "outputs"
+
+region:
+  name: "Khumbu_Imja_Glacier"
+  rgi_region: "15_south_asia_east"
+  rgi_ids:
+    - "RGI2000-v7.0-G-15-08331"   # Khumbu Glacier (verified RGI v7.0)
+    - "RGI2000-v7.0-G-15-06763"   # Imja / Lhotse Shar Glacier (verified RGI v7.0)
+  glaciers_config: "configs/glaciers.yaml"
+  geojson_path: "configs/regions/khumbu_imja.geojson"
+  target_crs: "EPSG:32645"        # UTM Zone 45N (Everest / Khumbu, Nepal)
+  gsd_meters: 10.0
+
+ingestion:
+  mode: "auto"                    # "gee", "sample", or "auto" (falls back to sample if GEE unavailable)
+  gee_project: null
+  start_date: "2024-09-01"
+  end_date: "2026-10-31"
+  max_cloud_cover: 20.0
+  s2_bands: ["B2", "B3", "B4", "B8", "B11", "B12"]
+  s1_polarizations: ["VV", "VH"]
+  include_dem: true
+  include_alphaearth: false
+  tile_size: 128
+  tile_overlap: 16
+
+labeling:
+  ndsi_glacier_threshold: 0.40
+  ndwi_meltwater_threshold: 0.25
+  max_meltwater_slope_deg: 6.0
+  nerd_window_size: 24
+  nerd_damage_threshold: 0.35
+  min_hazard_area_m2: 400.0
+  sam2_model_id: "facebook/sam2-hiera-tiny"
+  val_split_ratio: 0.20
+  test_split_ratio: 0.15
+
+segmentation:
+  architecture: "DeepLabV3Plus"
+  encoder_name: "resnet18"
+  encoder_weights: null           # Set to "imagenet" when downloading pretrained weights
+  modality: "s2_s1_dem"           # "s2_only", "s2_s1", or "s2_s1_dem"
+  batch_size: 4
+  epochs: 12
+  learning_rate: 0.005
+  weight_decay: 0.0001
+  dice_weight: 0.5
+  bce_weight: 0.5
+  threshold: 0.5
+  checkpoint_path: "outputs/models/deeplabv3plus_best.pt"
+
+detection:
+  model_variant: "rfdetr_base"    # "rfdetr_base", "rfdetr_large", or lightweight transformer fallback
+  classes: ["glacial_crevasse", "meltwater_pool"]
+  confidence_threshold: 0.35
+  nms_iou_threshold: 0.45
+  batch_size: 4
+  epochs: 5
+  learning_rate: 0.0002
+  checkpoint_path: "outputs/models/rfdetr_best.pt"
+
+velocity:
+  chip_size: 32
+  search_radius: 10
+  step_size: 8
+  method: "fft_upsampled"         # "ncc_parabolic" or "fft_upsampled"
+  upsample_factor: 16
+  min_snr: 1.8
+  min_correlation: 0.35
+  max_speed_m_yr: 500.0
+  median_filter_size: 3
+  strain_smoothing_sigma: 1.0
+
+database:
+  host: "localhost"
+  port: 5439
+  dbname: "cryorisk"
+  user: "cryorisk"
+  password: ""                    # Set via CRYORISK_DB_PASSWORD env var
+  h3_resolution: 8
+
+risk_weights:
+  meltwater_proximity: 0.35
+  crevasse_density: 0.30
+  tensile_strain: 0.25
+  velocity_anomaly: 0.10

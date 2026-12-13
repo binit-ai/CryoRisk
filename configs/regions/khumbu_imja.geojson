@@ -1,0 +1,33 @@
+{
+  "type": "FeatureCollection",
+  "name": "khumbu_imja_glacier_aoi",
+  "crs": {
+    "type": "name",
+    "properties": {
+      "name": "urn:ogc:def:crs:OGC:1.3:CRS84"
+    }
+  },
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Khumbu & Imja Glacier Study Area",
+        "region": "Sagarmatha, Nepal (High Mountain Asia)",
+        "rgi_region": "15_south_asia_east",
+        "elevation_range_m": "4900-6800"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [86.78, 27.85],
+            [86.97, 27.85],
+            [86.97, 28.03],
+            [86.78, 28.03],
+            [86.78, 27.85]
+          ]
+        ]
+      }
+    }
+  ]
+}

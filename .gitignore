@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+data/
+outputs/
+*.tif
+*.tiff
+*.pt
+*.pth
+*.ckpt
+.env

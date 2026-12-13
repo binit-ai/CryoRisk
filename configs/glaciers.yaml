@@ -1,0 +1,45 @@
+# Verified Everest / Khumbu study glaciers (RGI v7.0).
+# Split is strictly by glacier so validation and test metrics measure generalization
+# to completely unseen glaciers.
+glaciers:
+  # --- train (6 glaciers) ---
+  - name: Ngozumpa
+    rgi_name: Ngojumba
+    rgi_id: RGI2000-v7.0-G-15-08305
+    split: train
+  - name: Lhotse
+    rgi_name: Lothse Glacier
+    rgi_id: RGI2000-v7.0-G-15-06758
+    split: train
+  - name: Nuptse
+    rgi_name: Nuptse Glacier
+    rgi_id: RGI2000-v7.0-G-15-06755
+    split: train
+  - name: Changri Shar-Nup
+    rgi_name: Changri Shar/Nup Gl
+    rgi_id: RGI2000-v7.0-G-15-08295
+    split: train
+  - name: Bhote Kosi
+    rgi_name: Bhote Kosi
+    rgi_id: RGI2000-v7.0-G-15-08551
+    split: train
+  - name: Melung
+    rgi_name: Melung
+    rgi_id: RGI2000-v7.0-G-15-08547
+    split: train
+
+  # --- validation (1 glacier) ---
+  - name: Imja-Lhotse Shar
+    rgi_name: Imja/Lhotse Shar Gl.
+    rgi_id: RGI2000-v7.0-G-15-06763
+    split: val
+
+  # --- held-out test (2 glaciers) ---
+  - name: Khumbu
+    rgi_name: Khumbu Glacier
+    rgi_id: RGI2000-v7.0-G-15-08331
+    split: test
+  - name: Hungu-Merala
+    rgi_name: Hungu and Merala
+    rgi_id: RGI2000-v7.0-G-15-06769
+    split: test
