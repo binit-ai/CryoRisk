@@ -289,11 +289,19 @@ class RFDETRHazardDetector:
 
         if prefer_official_rfdetr:
             try:
-                from rfdetr import RFDETRBase, RFDETRLarge
+                from rfdetr import RFDETRBase, RFDETRLarge, RFDETRNano, RFDETRSmall
 
-                cls = RFDETRLarge if "large" in config.detection.model_variant.lower() else RFDETRBase
+                variant = config.detection.model_variant.lower()
+                if "nano" in variant:
+                    cls = RFDETRNano
+                elif "small" in variant:
+                    cls = RFDETRSmall
+                elif "large" in variant:
+                    cls = RFDETRLarge
+                else:
+                    cls = RFDETRBase
                 self._official_model = cls()
-                self.backend = "rfdetr"
+                self.backend = f"rfdetr ({cls.__name__})"
             except Exception:
                 self._official_model = None
                 self.backend = "cryo_detr"
@@ -313,17 +321,43 @@ class RFDETRHazardDetector:
         ckpt_path.parent.mkdir(parents=True, exist_ok=True)
         num_epochs = epochs if epochs is not None else self.config.detection.epochs
 
-        if self.backend == "rfdetr" and self._official_model is not None:
+        if self.backend.startswith("rfdetr") and self._official_model is not None:
+            # Prepare Roboflow-compatible train/valid/test layout with images alongside JSON
+            import shutil
+
+            rf_dir = ds_dir / "_rfdetr_coco"
+            for src_split, dst_split in (("train", "train"), ("val", "valid"), ("test", "test")):
+                src_s = ds_dir / src_split
+                dst_s = rf_dir / dst_split
+                dst_s.mkdir(parents=True, exist_ok=True)
+                ann_src = src_s / "_annotations.coco.json"
+                if ann_src.exists():
+                    shutil.copy2(ann_src, dst_s / "_annotations.coco.json")
+                img_dir = src_s / "images"
+                if img_dir.exists():
+                    for p in img_dir.glob("*.png"):
+                        shutil.copy2(p, dst_s / p.name)
+            # Ensure valid split exists even on tiny datasets
+            if not (rf_dir / "valid" / "_annotations.coco.json").exists():
+                shutil.copytree(rf_dir / "train", rf_dir / "valid", dirs_exist_ok=True)
+            if not (rf_dir / "test" / "_annotations.coco.json").exists():
+                shutil.copytree(rf_dir / "valid", rf_dir / "test", dirs_exist_ok=True)
+
             self._official_model.train(
-                dataset_dir=str(ds_dir),
+                dataset_dir=str(rf_dir),
                 epochs=num_epochs,
-                batch_size=self.config.detection.batch_size,
+                batch_size=min(2, self.config.detection.batch_size),
+                grad_accum_steps=2,
                 lr=self.config.detection.learning_rate,
-                output_dir=str(ckpt_path.parent),
+                output_dir=str(ckpt_path.parent / "rfdetr_runs"),
+                device=str(self.device),
+                num_workers=0,
+                use_ema=False,
+                tensorboard=False,
             )
             return DetectionTrainResult(
-                backend="rfdetr",
-                checkpoint_path=ckpt_path,
+                backend=self.backend,
+                checkpoint_path=ckpt_path.parent / "rfdetr_runs",
                 final_loss=0.0,
                 epochs=num_epochs,
             )
@@ -394,7 +428,7 @@ class RFDETRHazardDetector:
         )
         h, w, _ = rgb_uint8.shape
 
-        if self.backend == "rfdetr" and self._official_model is not None:
+        if self.backend.startswith("rfdetr") and self._official_model is not None:
             preds = self._official_model.predict(Image.fromarray(rgb_uint8), threshold=conf_thresh)
             results: list[RawBoxDetection] = []
             for xyxy, score, cid in zip(preds.xyxy, preds.confidence, preds.class_id, strict=True):

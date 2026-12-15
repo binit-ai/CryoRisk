@@ -117,12 +117,22 @@ def build_training_datasets(
         )
 
         unique_rows = sorted({t.row_off for t in tiles})
+        unique_cols = sorted({t.col_off for t in tiles})
         n_rows = len(unique_rows)
+        n_cols = len(unique_cols)
 
         for tile in tiles:
-            # Temporal holdout across multi-epoch time series preserves full elevation gradient
-            # (accumulation + debris-covered ablation zones) in train, val, and test
-            if n_scenes >= 3:
+            # On large multi-glacier scenes (>=4x4 tiles), hold out distinct geographic columns
+            # across all epochs so validation/test evaluate unseen glaciers under real multi-year shifts
+            if n_rows >= 4 and n_cols >= 4:
+                col_rank = unique_cols.index(tile.col_off)
+                if col_rank == n_cols - 1:
+                    split = "test"
+                elif col_rank == n_cols - 2:
+                    split = "val"
+                else:
+                    split = "train"
+            elif n_scenes >= 3:
                 if scene_idx == n_scenes - 1:
                     split = "test"
                 elif scene_idx == n_scenes - 2:
@@ -132,7 +142,6 @@ def build_training_datasets(
             elif n_scenes == 2:
                 split = "val" if scene_idx == 1 else "train"
             else:
-                # Single-scene fallback: split by geographic row bands
                 row_rank = unique_rows.index(tile.row_off)
                 if n_rows >= 3 and row_rank == n_rows - 1:
                     split = "test"

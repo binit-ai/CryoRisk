@@ -48,6 +48,7 @@ def benchmark_against_rgi(
     rgi_path: str | Path,
     scene_id: str,
     target_crs: str = "EPSG:32645",
+    scene_footprint_utm: BaseGeometry | None = None,
 ) -> RGIBenchmarkReport:
     """Compute vector IoU, Dice, Precision, Recall, Hausdorff distance & retreat vs RGI 7.0."""
     rgi_gdf = load_rgi_polygons(rgi_path, target_crs=target_crs)
@@ -56,6 +57,8 @@ def benchmark_against_rgi(
 
     rgi_id = str(rgi_gdf["rgi_id"].iloc[0])
     rgi_union = unary_union(rgi_gdf.geometry).buffer(0)
+    if scene_footprint_utm is not None:
+        rgi_union = rgi_union.intersection(scene_footprint_utm).buffer(0)
     pred_clean = predicted_geom_utm.buffer(0)
 
     rgi_area = float(rgi_union.area)

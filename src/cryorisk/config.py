@@ -30,7 +30,7 @@ class RegionConfig(BaseModel):
 
 
 class IngestionConfig(BaseModel):
-    mode: Literal["auto", "gee", "sample"] = "auto"
+    mode: Literal["auto", "gee", "stac", "sample"] = "auto"
     gee_project: str | None = None
     start_date: str = "2024-09-01"
     end_date: str = "2026-10-31"
@@ -154,6 +154,7 @@ def load_config(config_path: str | Path | None = None) -> CryoRiskConfig:
 
     cfg = CryoRiskConfig.model_validate(raw)
 
+    # Apply environment variable overrides for DB and GEE credentials
     if env_host := os.getenv("CRYORISK_DB_HOST"):
         cfg.database.host = env_host
     if env_port := os.getenv("CRYORISK_DB_PORT"):

@@ -28,21 +28,33 @@ console = Console()
 @app.command("ingest")
 def cmd_ingest(
     config_path: Path = typer.Option(Path("configs/default.yaml"), "--config", "-c"),
-    mode: str = typer.Option("sample", "--mode", "-m", help="'sample' or 'gee'"),
+    mode: str = typer.Option("sample", "--mode", "-m", help="'sample', 'stac' (real Planetary Computer), or 'gee'"),
 ) -> None:
     """Ingest multi-temporal Sentinel-1/-2 + DEM scenes."""
     cfg = load_config(config_path)
     raw_dir = Path(cfg.data_dir) / "raw"
-    if mode == "gee":
+    if mode == "stac":
+        from cryorisk.ingestion.stac_client import STACIngestionClient
+
+        client = STACIngestionClient(cfg)
+        artifacts = client.ingest_time_series(
+            raw_dir,
+            windows=[
+                ("khumbu_real_2023", "2023-10-01", "2023-11-30"),
+                ("khumbu_real_2024", "2024-10-01", "2024-11-30"),
+                ("khumbu_real_2025", "2025-10-01", "2025-11-30"),
+            ],
+        )
+    elif mode == "gee":
         from cryorisk.ingestion.gee_client import GEEIngestionClient
 
         client = GEEIngestionClient(cfg)
         artifacts = client.ingest_time_series(
             raw_dir,
             windows=[
-                ("khumbu_20241015", "2024-09-15", "2024-10-31"),
-                ("khumbu_20250415", "2025-03-15", "2025-04-30"),
-                ("khumbu_20251015", "2025-09-15", "2025-10-31"),
+                ("khumbu_20231101", "2023-10-01", "2023-11-30"),
+                ("khumbu_20241101", "2024-10-01", "2024-11-30"),
+                ("khumbu_20251101", "2025-10-01", "2025-11-30"),
             ],
         )
     else:
@@ -95,18 +107,28 @@ def cmd_db_init(
 @app.command("run-pipeline")
 def cmd_run_pipeline(
     config_path: Path = typer.Option(Path("configs/default.yaml"), "--config", "-c"),
+    mode: str | None = typer.Option(None, "--mode", "-m", help="Override ingestion mode: 'stac', 'gee', or 'sample'"),
     epochs: int = typer.Option(12, "--epochs", "-e", help="Training epochs for DeepLabV3+ & RF-DETR"),
     skip_db: bool = typer.Option(False, "--skip-db", help="Run without writing to PostGIS"),
     no_ablation: bool = typer.Option(False, "--no-ablation", help="Skip sensor modality ablation study"),
+    use_imagenet: bool = typer.Option(False, "--use-imagenet", help="Fine-tune DeepLabV3+ from ImageNet weights"),
+    use_sam2: bool = typer.Option(False, "--use-sam2", help="Use Meta SAM 2 (facebook/sam2.1-hiera-tiny) for mask refinement"),
+    use_rfdetr: bool = typer.Option(False, "--use-rfdetr", help="Fine-tune official Roboflow RF-DETR"),
 ) -> None:
     """Run the complete CryoRisk pipeline end-to-end and write figures + JSON summary."""
     cfg = load_config(config_path)
-    console.print(f"[bold cyan]Running CryoRisk pipeline for {cfg.region.name}...[/bold cyan]")
+    if mode:
+        cfg.ingestion.mode = mode  # type: ignore[assignment]
+    if use_imagenet:
+        cfg.segmentation.encoder_weights = "imagenet"
+    console.print(f"[bold cyan]Running CryoRisk pipeline for {cfg.region.name} (mode={cfg.ingestion.mode})...[/bold cyan]")
     summary = run_full_pipeline(
         cfg,
         skip_db=skip_db,
         run_ablation=not no_ablation,
         epochs=epochs,
+        use_sam2=use_sam2,
+        use_official_rfdetr=use_rfdetr,
     )
     console.print_json(json.dumps(summary, indent=2))
     console.print(f"[bold green]Report saved to {summary['report_path']}[/bold green]")

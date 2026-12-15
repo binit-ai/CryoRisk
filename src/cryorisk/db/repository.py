@@ -10,6 +10,7 @@ import geopandas as gpd
 import h3
 import numpy as np
 import pandas as pd
+from shapely import force_2d
 from shapely.geometry import MultiPolygon, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from sqlalchemy import create_engine, text
@@ -22,11 +23,12 @@ from cryorisk.velocity.strain_rate import StrainRateField
 
 
 def _as_multipolygon_wkt(geom: BaseGeometry) -> str:
-    if isinstance(geom, Polygon):
-        return MultiPolygon([geom]).wkt
-    if isinstance(geom, MultiPolygon):
-        return geom.wkt
-    raise TypeError(f"Expected Polygon or MultiPolygon, got {type(geom).__name__}")
+    geom_2d = force_2d(geom)
+    if isinstance(geom_2d, Polygon):
+        return MultiPolygon([geom_2d]).wkt
+    if isinstance(geom_2d, MultiPolygon):
+        return geom_2d.wkt
+    raise TypeError(f"Expected Polygon or MultiPolygon, got {type(geom_2d).__name__}")
 
 
 def _latlng_to_h3(lat: float, lon: float, resolution: int = 8) -> str:
@@ -66,8 +68,8 @@ class CryoRiskRepository:
             INSERT INTO glaciers (rgi_id, name, region, rgi_epoch_year, reference_area_km2, geom)
             VALUES (
                 :rgi_id, :name, :region, :epoch_year,
-                ST_Area(ST_GeomFromText(:wkt, 4326)::geography) / 1e6,
-                ST_Multi(ST_GeomFromText(:wkt, 4326))
+                ST_Area(ST_Force2D(ST_GeomFromText(:wkt, 4326))::geography) / 1e6,
+                ST_Multi(ST_Force2D(ST_GeomFromText(:wkt, 4326)))
             )
             ON CONFLICT (rgi_id) DO UPDATE SET
                 name = EXCLUDED.name,

@@ -51,6 +51,7 @@ class SAM2GlacierAnnotator:
             self._try_load_sam2()
 
     def _try_load_sam2(self) -> None:
+        # 1. Try Meta's native `sam2` package
         try:
             from sam2.sam2_image_predictor import SAM2ImagePredictor
 
@@ -58,8 +59,27 @@ class SAM2GlacierAnnotator:
                 self.config.labeling.sam2_model_id
             )
             self.backend = "sam2"
+            return
         except Exception:
             self._sam2_predictor = None
+
+        # 2. Try Hugging Face `transformers` Sam2Model (pure PyTorch, works on CPU & GPU)
+        try:
+            import torch
+            from transformers import Sam2Model, Sam2Processor
+
+            hf_id = self.config.labeling.sam2_model_id
+            if hf_id == "facebook/sam2-hiera-tiny":
+                hf_id = "facebook/sam2.1-hiera-tiny"
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+            self._hf_processor = Sam2Processor.from_pretrained(hf_id)
+            self._hf_model = Sam2Model.from_pretrained(hf_id).to(device)
+            self._hf_model.eval()
+            self._hf_device = device
+            self.backend = f"sam2_hf ({hf_id})"
+        except Exception:
+            self._hf_processor = None
+            self._hf_model = None
             self.backend = "physics_guided_refiner"
 
     def _seed_glacier_mask(
@@ -81,9 +101,10 @@ class SAM2GlacierAnnotator:
 
         seed = clean_ice | debris_candidate
         if rgi_prior_mask is not None:
-            # Constrain debris candidates to within/near the RGI historical glacier valley
-            dilated_rgi = cv2.dilate(rgi_prior_mask.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
-            seed = clean_ice | (debris_candidate & dilated_rgi)
+            # Constrain glacier seeds strictly inside the RGI v7.0 inventory footprint
+            # so temporary seasonal snow on steep off-glacier rock cliffs is never mislabeled as glacier
+            rgi_bool = rgi_prior_mask.astype(bool)
+            seed = (clean_ice & rgi_bool) | (debris_candidate & rgi_bool) | (rgi_bool & (dem_slope <= 38.0))
 
         seed = binary_closing(seed, structure=np.ones((5, 5)))
         seed = binary_fill_holes(seed)
@@ -110,6 +131,55 @@ class SAM2GlacierAnnotator:
             )
             best_idx = int(np.argmax(scores))
             return masks[best_idx].astype(bool)
+
+        if getattr(self, "_hf_model", None) is not None and np.any(seed_mask):
+            import torch
+            from PIL import Image
+
+            ys, xs = np.where(seed_mask)
+            neg_ys, neg_xs = np.where(~seed_mask)
+            order = np.argsort(ys)
+            picks = order[[len(order) // 4, len(order) // 2, (3 * len(order)) // 4]]
+            pts = [[int(xs[i]), int(ys[i])] for i in picks]
+            lbls = [1 for _ in picks]
+            if len(neg_ys) >= 4:
+                n_order = np.argsort(neg_ys)
+                n_picks = n_order[[len(n_order) // 8, len(n_order) // 3, (2 * len(n_order)) // 3, (7 * len(n_order)) // 8]]
+                pts.extend([[int(neg_xs[i]), int(neg_ys[i])] for i in n_picks])
+                lbls.extend([0 for _ in n_picks])
+
+            pil_img = Image.fromarray(rgb_uint8)
+            inputs = self._hf_processor(
+                images=pil_img,
+                input_points=[[pts]],
+                input_labels=[[lbls]],
+                return_tensors="pt",
+            ).to(self._hf_device)
+            with torch.no_grad():
+                outputs = self._hf_model(**inputs)
+            post_masks = self._hf_processor.post_process_masks(
+                outputs.pred_masks.cpu(), inputs["original_sizes"]
+            )[0]
+            scores = outputs.iou_scores[0, 0].cpu().numpy()
+            # Pick the SAM 2 mask with highest IoU alignment to the physics/RGI seed
+            best_sam = None
+            best_align = -1.0
+            for idx in range(len(scores)):
+                cand = post_masks[0, idx].numpy().astype(bool)
+                inter = float(np.logical_and(cand, seed_mask).sum())
+                union = float(np.logical_or(cand, seed_mask).sum()) + 1e-6
+                align = inter / union
+                if align > best_align:
+                    best_align = align
+                    best_sam = cand
+            if best_sam is not None and best_align >= 0.55:
+                return binary_fill_holes(best_sam).astype(bool)
+            # Otherwise use SAM 2 mask intersected with a dilated seed corridor to preserve boundaries
+            if best_sam is not None:
+                corridor = cv2.dilate(seed_mask.astype(np.uint8), np.ones((15, 15), np.uint8)) > 0
+                clipped = best_sam & corridor
+                if float(clipped.sum()) >= 0.50 * float(seed_mask.sum()):
+                    return binary_fill_holes(clipped | seed_mask).astype(bool)
 
         # Deterministic local edge-preserving morphological cleanup fallback
         refined = binary_closing(seed_mask, structure=np.ones((3, 3)))

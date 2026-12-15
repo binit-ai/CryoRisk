@@ -44,36 +44,45 @@ def plot_boundary_and_hazards(
     ax0.set_title(f"DeepLabV3+ (cyan) vs RGI 7.0 (yellow) | IoU={rgi_iou:.3f}, Retreat={retreat_pct:.1f}%")
     ax0.axis("off")
 
-    # Right: RF-DETR crevasse & meltwater bounding boxes
+    # Right: RF-DETR crevasse & meltwater bounding boxes (clean, legible styling on dense scenes)
     ax1 = axes[1]
     ax1.imshow(rgb)
-    mw_cnt, cr_cnt = 0, 0
-    for h in hazards:
+    mw_haz = [h for h in hazards if h.hazard_type == "meltwater_pool"]
+    cr_haz = sorted(
+        [h for h in hazards if h.hazard_type == "glacial_crevasse"],
+        key=lambda x: x.confidence,
+        reverse=True,
+    )
+    # Keep all meltwater pools plus top high-confidence crevasse boxes for readable overlays
+    display_cr = [h for h in cr_haz if h.confidence >= 0.50][:35] or cr_haz[:20]
+    for h in display_cr + mw_haz:
         x1, y1, x2, y2 = h.bbox_px
-        color = "#1E88E5" if h.hazard_type == "meltwater_pool" else "#FF3D00"
-        if h.hazard_type == "meltwater_pool":
-            mw_cnt += 1
-        else:
-            cr_cnt += 1
+        is_mw = h.hazard_type == "meltwater_pool"
+        color = "#00B0FF" if is_mw else "#FF3D00"
         rect = patches.Rectangle(
             (x1, y1),
             x2 - x1,
             y2 - y1,
-            linewidth=1.6,
+            linewidth=1.8 if is_mw else 1.2,
             edgecolor=color,
             facecolor="none",
         )
         ax1.add_patch(rect)
+    # Label only meltwater pools and top-8 crevasse detections to prevent text overlap
+    for h in mw_haz + display_cr[:8]:
+        x1, y1, _, _ = h.bbox_px
+        is_mw = h.hazard_type == "meltwater_pool"
+        color = "#00B0FF" if is_mw else "#FF3D00"
         ax1.text(
             x1,
             max(0, y1 - 3),
-            f"{'MW' if h.hazard_type == 'meltwater_pool' else 'CR'} {h.confidence:.2f}",
+            f"{'MW' if is_mw else 'CR'} {h.confidence:.2f}",
             color=color,
             fontsize=7,
             fontweight="bold",
-            bbox={"facecolor": "black", "alpha": 0.45, "pad": 1, "edgecolor": "none"},
+            bbox={"facecolor": "black", "alpha": 0.55, "pad": 1, "edgecolor": "none"},
         )
-    ax1.set_title(f"RF-DETR Hazards | Meltwater Pools: {mw_cnt} (blue) | Crevasses: {cr_cnt} (red)")
+    ax1.set_title(f"RF-DETR Hazards | Meltwater Pools: {len(mw_haz)} (blue) | Crevasses: {len(cr_haz)} (red)")
     ax1.axis("off")
 
     plt.tight_layout()
@@ -111,7 +120,7 @@ def plot_velocity_and_strain(
         alpha=0.75,
         interpolation="bilinear",
     )
-    step = max(1, len(field.rows) // 16)
+    step = max(1, len(field.rows) // 18)
     m = field.valid_mask & field.on_glacier
     ax0.quiver(
         grid_c[::step, ::step][m[::step, ::step]],
@@ -121,8 +130,8 @@ def plot_velocity_and_strain(
         color="white",
         angles="xy",
         scale_units="xy",
-        scale=8.0,
-        width=0.004,
+        scale=max(0.6, vmax_speed / 22.0),
+        width=0.0038,
     )
     fig.colorbar(im0, ax=ax0, fraction=0.046, pad=0.04, label="Speed (m/yr)")
     ax0.set_title("Sub-Pixel Surface Velocity (m/yr)")

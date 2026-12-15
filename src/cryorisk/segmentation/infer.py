@@ -10,9 +10,10 @@ import numpy as np
 import rasterio
 import torch
 from rasterio.features import shapes
-from scipy.ndimage import binary_closing, binary_fill_holes, binary_opening
+from scipy.ndimage import binary_closing, binary_opening
 from shapely.geometry import MultiPolygon, Polygon, shape
 from shapely.ops import unary_union
+from skimage.morphology import remove_small_holes
 
 from cryorisk.config import CryoRiskConfig
 from cryorisk.ingestion.preprocessing import (
@@ -118,7 +119,11 @@ def predict_scene_glacier_boundary(
     thresh = threshold if threshold is not None else config.segmentation.threshold
     raw_mask = prob_map >= thresh
     cleaned = binary_closing(raw_mask, structure=np.ones((5, 5)))
-    cleaned = binary_fill_holes(cleaned)
+    # Fill only small interior pinholes (<0.64 ha) so mountain peaks encircled by valley glaciers aren't flooded
+    try:
+        cleaned = remove_small_holes(cleaned.astype(bool), max_size=64)
+    except TypeError:
+        cleaned = remove_small_holes(cleaned.astype(bool), area_threshold=64)
     cleaned = binary_opening(cleaned, structure=np.ones((3, 3)))
 
     geom_utm = mask_to_multipolygon(cleaned, transform=transform)

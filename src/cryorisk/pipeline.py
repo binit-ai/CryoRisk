@@ -11,6 +11,7 @@ import geopandas as gpd
 import numpy as np
 import rasterio
 import torch
+from rasterio.features import rasterize
 from shapely.geometry import box
 
 from cryorisk.config import CryoRiskConfig
@@ -24,13 +25,14 @@ from cryorisk.detection.rf_detr import RFDETRHazardDetector
 from cryorisk.ingestion.datasets import load_rgi_polygons
 from cryorisk.ingestion.gee_client import GEEIngestionClient, SceneArtifact
 from cryorisk.ingestion.sample_generator import generate_sample_time_series
+from cryorisk.ingestion.stac_client import STACIngestionClient
 from cryorisk.labeling.dataset_builder import build_training_datasets
 from cryorisk.segmentation.alphaearth_baseline import evaluate_alphaearth_baseline
 from cryorisk.segmentation.infer import predict_scene_glacier_boundary
 from cryorisk.segmentation.rgi_benchmark import benchmark_against_rgi
 from cryorisk.segmentation.train import run_modality_ablation, train_deeplabv3plus
 from cryorisk.velocity.correlator import estimate_surface_velocity
-from cryorisk.velocity.filtering import filter_velocity_field
+from cryorisk.velocity.filtering import correct_stable_terrain_shift, filter_velocity_field
 from cryorisk.velocity.strain_rate import compute_strain_rate_field
 from cryorisk.velocity.validation import (
     cross_validate_with_reference_velocity,
@@ -52,12 +54,31 @@ def _raster_footprint_wgs84(tif_path: Path) -> Any:
         return gdf.geometry.iloc[0]
 
 
+def _rasterize_rgi_to_scene(rgi_path: Path, tif_path: Path, target_crs: str) -> np.ndarray:
+    """Rasterize official RGI v7.0 polygons onto a scene's exact pixel grid."""
+    rgi_gdf = load_rgi_polygons(rgi_path, target_crs=target_crs)
+    with rasterio.open(tif_path) as src:
+        shapes_gen = [(geom, 1) for geom in rgi_gdf.geometry if geom is not None and not geom.is_empty]
+        if not shapes_gen:
+            return np.zeros((src.height, src.width), dtype=bool)
+        mask = rasterize(
+            shapes_gen,
+            out_shape=(src.height, src.width),
+            transform=src.transform,
+            fill=0,
+            dtype="uint8",
+        )
+        return mask.astype(bool)
+
+
 def run_full_pipeline(
     config: CryoRiskConfig,
     project_root: Path | None = None,
     skip_db: bool = False,
     run_ablation: bool = True,
     epochs: int | None = None,
+    use_sam2: bool = False,
+    use_official_rfdetr: bool = False,
 ) -> dict[str, Any]:
     """Execute the full CryoRisk pipeline from ingestion through PostGIS analytics & figures."""
     torch.manual_seed(42)
@@ -73,21 +94,33 @@ def run_full_pipeline(
     for d in (raw_dir, ds_dir, models_dir, figs_dir, reports_dir):
         d.mkdir(parents=True, exist_ok=True)
 
-    # 1. Ingestion (GEE or physical Khumbu/Imja sample time series)
+    # 1. Ingestion (GEE, real Planetary Computer STAC, or physical Khumbu/Imja sample time series)
     artifacts: list[SceneArtifact]
     gt_map: dict[str, Any] = {}
     ingestion_source = "sample"
 
-    if config.ingestion.mode in ("gee", "auto"):
+    if config.ingestion.mode == "stac":
+        stac = STACIngestionClient(config)
+        artifacts = stac.ingest_time_series(
+            raw_dir,
+            windows=[
+                ("khumbu_real_2023", "2023-10-01", "2023-11-30"),
+                ("khumbu_real_2024", "2024-10-01", "2024-11-30"),
+                ("khumbu_real_2025", "2025-10-01", "2025-11-30"),
+            ],
+            gsd_meters=config.region.gsd_meters,
+        )
+        ingestion_source = "planetary_computer_stac_real"
+    elif config.ingestion.mode in ("gee", "auto"):
         try:
             if config.ingestion.mode == "gee" or config.ingestion.gee_project:
                 gee = GEEIngestionClient(config)
                 artifacts = gee.ingest_time_series(
                     raw_dir,
                     windows=[
-                        ("khumbu_20241015", "2024-09-15", "2024-10-31"),
-                        ("khumbu_20250415", "2025-03-15", "2025-04-30"),
-                        ("khumbu_20251015", "2025-09-15", "2025-10-31"),
+                        ("khumbu_20231101", "2023-10-01", "2023-11-30"),
+                        ("khumbu_20241101", "2024-10-01", "2024-11-30"),
+                        ("khumbu_20251101", "2025-10-01", "2025-11-30"),
                     ],
                     project_root=root,
                 )
@@ -111,7 +144,15 @@ def run_full_pipeline(
 
     scene_paths = [a.geotiff_path for a in artifacts]
     rgi_path = artifacts[0].rgi_baseline_path
-    rgi_mask_map = {sid: gt.rgi_mask for sid, gt in gt_map.items()} if gt_map else None
+    if gt_map:
+        rgi_mask_map = {sid: gt.rgi_mask for sid, gt in gt_map.items()}
+    elif rgi_path is not None and rgi_path.exists():
+        rgi_mask_map = {
+            a.scene_id: _rasterize_rgi_to_scene(rgi_path, a.geotiff_path, config.region.target_crs)
+            for a in artifacts
+        }
+    else:
+        rgi_mask_map = None
 
     # 2. SAM 2 + NeRD Physics-Guided Auto-Labeling & Spatial Dataset Export
     ds_summary = build_training_datasets(
@@ -119,7 +160,7 @@ def run_full_pipeline(
         output_dir=ds_dir,
         config=config,
         rgi_mask_map=rgi_mask_map,
-        prefer_sam2=False,
+        prefer_sam2=use_sam2,
     )
 
     # 3. DeepLabV3+ Segmentation Training + Sensor Ablation + AlphaEarth Probe
@@ -156,21 +197,23 @@ def run_full_pipeline(
         )
 
     # AlphaEarth / Foundation Embedding comparison baseline
-    if len(artifacts) >= 2 and gt_map:
+    if len(artifacts) >= 2 and (gt_map or rgi_mask_map):
         with rasterio.open(artifacts[0].geotiff_path) as s0, rasterio.open(artifacts[-1].geotiff_path) as s1:
             st0, st1 = s0.read(), s1.read()
+        tr_m = gt_map[artifacts[0].scene_id].glacier_mask if gt_map else rgi_mask_map[artifacts[0].scene_id]
+        va_m = gt_map[artifacts[-1].scene_id].glacier_mask if gt_map else rgi_mask_map[artifacts[-1].scene_id]
         ae_res = evaluate_alphaearth_baseline(
             train_stack_or_tif=st0,
-            train_mask=gt_map[artifacts[0].scene_id].glacier_mask,
+            train_mask=tr_m,
             val_stack_or_tif=st1,
-            val_mask=gt_map[artifacts[-1].scene_id].glacier_mask,
+            val_mask=va_m,
             alphaearth_train_tif=artifacts[0].alphaearth_path,
             alphaearth_val_tif=artifacts[-1].alphaearth_path,
         )
         ablation_records.append(ae_res)
 
     # 4. RF-DETR Hazard Detector Training
-    detector = RFDETRHazardDetector(config, prefer_official_rfdetr=True)
+    detector = RFDETRHazardDetector(config, prefer_official_rfdetr=use_official_rfdetr)
     det_epochs = epochs if epochs is not None else config.detection.epochs
     det_ckpt = models_dir / "rfdetr_best.pt"
     det_train_res = detector.train(
@@ -183,12 +226,16 @@ def run_full_pipeline(
     per_scene_outputs: list[dict[str, Any]] = []
     for art in artifacts:
         seg_pred = predict_scene_glacier_boundary(art.geotiff_path, best_ckpt, config)
+        with rasterio.open(art.geotiff_path) as bsrc:
+            sb = bsrc.bounds
+            scene_box_utm = box(sb.left, sb.bottom, sb.right, sb.top)
         rgi_report = (
             benchmark_against_rgi(
                 seg_pred.geometry_utm,
                 rgi_path=rgi_path,
                 scene_id=art.scene_id,
                 target_crs=config.region.target_crs,
+                scene_footprint_utm=scene_box_utm,
             )
             if rgi_path is not None and rgi_path.exists()
             else None
@@ -229,14 +276,11 @@ def run_full_pipeline(
             crs_str = src1.crs.to_string() if src1.crs else config.region.target_crs
 
         pred_ice_mask = s1_info["seg_pred"].binary_mask.astype(bool)
+        rgi_m = rgi_mask_map.get(a1.scene_id) if rgi_mask_map else None
         # Exclude both predicted glacier and historical RGI extent when flagging off-glacier bedrock
-        ice_exclusion = (
-            pred_ice_mask | gt_map[a1.scene_id].rgi_mask
-            if a1.scene_id in gt_map
-            else pred_ice_mask
-        )
-        if float(ice_exclusion.mean()) > 0.85 and a1.scene_id in gt_map:
-            ice_exclusion = gt_map[a1.scene_id].rgi_mask
+        ice_exclusion = (pred_ice_mask | rgi_m) if rgi_m is not None else pred_ice_mask
+        if float(ice_exclusion.mean()) > 0.85 and rgi_m is not None:
+            ice_exclusion = rgi_m
 
         raw_vel = estimate_surface_velocity(
             img1,
@@ -259,10 +303,12 @@ def run_full_pipeline(
             max_speed_m_yr=config.velocity.max_speed_m_yr,
             median_size=config.velocity.median_filter_size,
         )
+        filt_vel = correct_stable_terrain_shift(filt_vel)
         strain = compute_strain_rate_field(filt_vel, smoothing_sigma=config.velocity.strain_smoothing_sigma)
         bedrock_check = evaluate_stable_terrain_bias(filt_vel)
 
         ref_xval = None
+        its_live_tif = raw_dir / "its_live_v2_hma_speed.tif"
         if a1.scene_id in gt_map and a2.scene_id in gt_map:
             gt1 = gt_map[a1.scene_id]
             gt2 = gt_map[a2.scene_id]
@@ -270,6 +316,10 @@ def run_full_pipeline(
             true_dy_step = gt2.true_dy_px - gt1.true_dy_px
             true_speed_m_yr = np.hypot(true_dx_step, true_dy_step) * config.region.gsd_meters * (365.25 / max(1.0, dt_days))
             ref_xval = cross_validate_with_reference_velocity(filt_vel, true_speed_m_yr)
+        elif its_live_tif.exists():
+            with rasterio.open(its_live_tif) as its_src:
+                its_speed = its_src.read(1).astype(np.float32)
+            ref_xval = cross_validate_with_reference_velocity(filt_vel, its_speed)
 
         velocity_pairs.append(
             {
@@ -380,7 +430,7 @@ def run_full_pipeline(
     fig_boundary = plot_boundary_and_hazards(
         stack=latest_stack,
         pred_mask=latest["seg_pred"].binary_mask,
-        rgi_mask=gt_map[latest["artifact"].scene_id].rgi_mask if latest["artifact"].scene_id in gt_map else None,
+        rgi_mask=rgi_mask_map.get(latest["artifact"].scene_id) if rgi_mask_map else None,
         hazards=latest["hazards"],
         rgi_iou=latest["rgi_report"].iou if latest["rgi_report"] else 0.0,
         retreat_pct=latest["rgi_report"].retreat_pct if latest["rgi_report"] else 0.0,
