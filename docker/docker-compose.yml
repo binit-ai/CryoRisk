@@ -1,0 +1,22 @@
+services:
+  postgis:
+    image: imresamu/postgis:16-3.4-alpine
+    container_name: cryorisk-postgis
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${CRYORISK_DB_NAME:-cryorisk}
+      POSTGRES_USER: ${CRYORISK_DB_USER:-cryorisk}
+      POSTGRES_PASSWORD: ${CRYORISK_DB_PASSWORD:-change_me}
+    ports:
+      - "${CRYORISK_DB_PORT:-5439}:5432"
+    volumes:
+      - cryorisk_pgdata:/var/lib/postgresql/data
+      - ../src/cryorisk/db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${CRYORISK_DB_USER:-cryorisk} -d ${CRYORISK_DB_NAME:-cryorisk}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  cryorisk_pgdata:
